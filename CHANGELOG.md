@@ -2,7 +2,17 @@
 
 | Version | Date | Summary |
 | --- | --- | --- |
+| 1.1.0 | 2026-12-28 | Start photo and first analysis in setup |
 | 1.0.0 | 2026-12-28 | First release |
+
+## 1.1.0
+
+"Start photo".
+
+- Setup ends with a new step, **Dit startbillede**: take or choose photos from the front, the side and the back, and enter your API key.
+- **Analysér og byg mit program** analyses the photos together with your weight, height, age and goal. **Dit fokus** shows strengths, focus areas, posture notes and what to do, and the first program gives the focus areas more sets.
+- The start photos are saved as your first check-in, so later check-ins have something to compare with.
+- **Spring over og byg uden billeder** builds the program without photos, as before.
 
 ## 1.0.0
 

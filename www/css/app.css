@@ -294,3 +294,6 @@ body:has(.rest:not([hidden])) .toast { bottom: calc(150px + env(safe-area-inset-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+.onboarding .btn.skip { width: 100%; margin-top: 10px; }
+.onboarding .analysis { border-top: 0; padding-top: 0; }

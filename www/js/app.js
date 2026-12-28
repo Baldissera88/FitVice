@@ -12,7 +12,7 @@ import { food } from './views/food.js';
 import { goal } from './views/goal.js';
 import { settings } from './views/settings.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 
 const VIEWS = { today, session, program, photos, food, goal, settings };
 const main = document.getElementById('main');

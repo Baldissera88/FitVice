@@ -111,8 +111,11 @@ async function analyse(ctx, checkin) {
   }
 }
 
+/** Extra weekly sets per focus muscle: the first gets most. */
+export const priorityFrom = (analysis) => Object.fromEntries(analysis.focus.map((f, i) => [f.muscle, i === 0 ? 3 : 2]));
+
 async function applyToProgram(ctx, analysis) {
-  const priority = Object.fromEntries(analysis.focus.map((f, i) => [f.muscle, i === 0 ? 3 : 2]));
+  const priority = priorityFrom(analysis);
   const before = weeklySetsPerMuscle(ctx.state.program);
   await rebuild(ctx, priority);
   const after = weeklySetsPerMuscle(ctx.state.program);
@@ -127,7 +130,7 @@ async function applyToProgram(ctx, analysis) {
   if (go) ctx.go('program'); else ctx.render();
 }
 
-function analysisView(ctx, a) {
+export function analysisView(ctx, a, { apply = true } = {}) {
   const list = (title, items) => (items.length ? [h('h4', {}, title), h('ul', {}, items.map((x) => h('li', {}, x)))] : null);
   return h('div', { class: 'analysis' },
     h('p', { class: 'lead' }, a.summary),
@@ -138,7 +141,7 @@ function analysisView(ctx, a) {
     a.bodyFatRange ? [h('h4', {}, 'Fedtprocent (groft visuelt skøn)'), h('p', { class: 'fat numbers' }, `ca. ${num(a.bodyFatRange.low, 0)}–${num(a.bodyFatRange.high, 0)} %`),
       h('p', { class: 'muted small' }, 'Kan nemt ramme flere procentpoint ved siden af. Brug den kun til at følge retningen.')] : null,
     list('Gør det her', a.actions),
-    a.focus.length ? h('button', { type: 'button', class: 'btn primary', onclick: () => applyToProgram(ctx, a) }, 'Brug i mit program') : null,
+    apply && a.focus.length ? h('button', { type: 'button', class: 'btn primary', onclick: () => applyToProgram(ctx, a) }, 'Brug i mit program') : null,
     h('p', { class: 'muted small' }, 'Det er et visuelt skøn ud fra billeder, ikke lægelig rådgivning.'),
   );
 }

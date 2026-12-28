@@ -31,6 +31,11 @@ ANALYSIS = {
     "changeSinceLast": None,
     "actions": ["Træk før pres på overkropsdage", "Spis protein til hvert måltid", "Tag nyt tjek om 4 uger"],
 }
+# The first analysis, made during setup, points somewhere else than the later one.
+ANALYSIS_START = dict(ANALYSIS, summary="Et godt startbillede at måle ud fra.", focus=[
+    {"muscle": "glutes", "reason": "Baglår og balder kan følge bedre med forsiden."},
+    {"muscle": "chest", "reason": "Øvre bryst kan fyldes ud."},
+])
 
 
 def png(path, shade, width=900, height=1600):
@@ -100,7 +105,7 @@ def tab(page, route):
     page.wait_for_function("r => document.body.dataset.route === r", arg=route)
 
 
-def onboarding(page):
+def onboarding(page, pictures, requests):
     expect(page.get_by_role("heading", name="Velkommen til FitVice")).to_be_visible()
     nxt = page.get_by_role("button", name="Næste")
     nxt.click()  # validation: no name yet
@@ -125,7 +130,31 @@ def onboarding(page):
     page.get_by_label("Træningselastikker").check()
     nxt.click()
     page.get_by_label("Målvægt i kg").fill("83")
-    page.get_by_role("button", name="Byg mit program").click()
+    nxt.click()
+    # Start photo: validation first, then a stubbed analysis that shapes the program.
+    expect(page.get_by_role("heading", name="Dit startbillede")).to_be_visible()
+    start = page.get_by_role("button", name="Analysér og byg mit program")
+    start.click()
+    expect(page.locator("#toast")).to_have_text("Tag eller vælg mindst ét billede først.")
+    page.locator('input[data-pose="front"][data-source="gallery"]').set_input_files(str(pictures[0]))
+    expect(page.get_by_alt_text("Valgt billede, Forfra")).to_be_visible()
+    start.click()
+    expect(page.locator("#toast")).to_have_text("Indtast din API-nøgle, eller spring over.")
+    expect(page.locator("form")).to_contain_text("sendes billederne og dine tal til Anthropic")
+    page.get_by_label("API-nøgle til analysen").fill("sk-ant-test")
+    shot(page, "onboarding-photo")
+    start.click()
+    expect(page.get_by_role("heading", name="Dit fokus")).to_be_visible()
+    start_request = requests[-1]
+    assert sum(1 for b in start_request["messages"][0]["content"] if b["type"] == "image") == 1
+    assert "88.5" in json.dumps(start_request), "the weight must be part of the analysis"
+    state = page.evaluate("""() => new Promise((res) => { const r = indexedDB.open('fitvice'); r.onsuccess = () => {
+        const g = r.result.transaction('kv').objectStore('kv').get('state'); g.onsuccess = () => res(g.result); }; })""")
+    assert state["program"]["priority"] == {"glutes": 3, "chest": 2}, state["program"]["priority"]
+    expect(page.locator(".changes li").first).to_contain_text("sæt om ugen")
+    assert len(state["checkins"]) == 1 and state["checkins"][0]["analysis"]
+    shot(page, "onboarding-focus")
+    page.get_by_role("button", name="Se mit program").click()
     expect(page.get_by_role("button", name="Start træning")).to_be_visible()
 
 
@@ -190,7 +219,7 @@ def photos(page, pictures):
             expect(page.get_by_alt_text(f"Valgt billede, {label}")).to_be_visible()
         page.get_by_label("Vægt i dag (valgfri)").fill("88" if check == 0 else "87,4")
         page.get_by_role("button", name="Gem tjek").click()
-        expect(page.locator(".checkin")).to_have_count(check + 1)
+        expect(page.locator(".checkin")).to_have_count(check + 2)
     longest = page.evaluate("""async () => {
         const { allPhotos } = await import('./js/store.js');
         const sizes = [];
@@ -200,13 +229,16 @@ def photos(page, pictures):
         }
         return sizes;
     }""")
-    assert len(longest) == 6 and all(size == [1280, "image/jpeg"] for size in longest), longest
+    assert len(longest) == 7 and all(size == [1280, "image/jpeg"] for size in longest), longest
 
     handle = page.get_by_role("slider")
     handle.focus()
     handle.press("ArrowRight")
     expect(handle).to_have_attribute("aria-valuenow", "55")
-    expect(page.get_by_role("button", name="Analysér").first).to_be_disabled()
+    tab(page, "settings")
+    page.get_by_role("button", name="Slet nøgle").click()
+    tab(page, "photos")
+    expect(page.get_by_role("button", name="Analysér", exact=True).first).to_be_disabled()
 
 
 def analyse(page, requests):
@@ -219,10 +251,8 @@ def analyse(page, requests):
     expect(page.locator("#toast")).to_have_text("Nøglen virker.")
 
     tab(page, "photos")
-    page.get_by_role("button", name="Analysér").first.click()
-    expect(page.locator("dialog")).to_contain_text("Billeder forlader kun telefonen")
     sent = len(requests)
-    page.get_by_role("button", name="Send og analysér").click()
+    page.get_by_role("button", name="Analysér", exact=True).first.click()
     expect(page.locator(".analysis")).to_contain_text("Et solidt udgangspunkt")
     assert len(requests) == sent + 1
     body = requests[-1]
@@ -284,7 +314,7 @@ def backup_and_delete(page, folder):
     assert re.match(r"fitvice-backup-\d{4}-\d{2}-\d{2}\.json", info.value.suggested_filename)
     data = json.loads(target.read_text())
     assert "apiKey" not in data["state"]["settings"] and "test-key-not-real" not in target.read_text()
-    assert len(data["photos"]) == 6
+    assert len(data["photos"]) == 7
 
     page.get_by_role("button", name="Slet alle data").click()
     confirm = page.get_by_role("button", name="Slet alt")
@@ -300,7 +330,7 @@ def backup_and_delete(page, folder):
     }""", target.read_text())
     page.reload()
     tab(page, "photos")
-    expect(page.locator(".checkin")).to_have_count(2)
+    expect(page.locator(".checkin")).to_have_count(3)
 
 
 def main():
@@ -323,14 +353,15 @@ def main():
             def api(route):
                 body = json.loads(route.request.post_data or "{}")
                 requests.append(body)
-                text = "ok" if "system" not in body else "```json\n" + json.dumps(ANALYSIS) + "\n```"
+                first = sum("system" in r for r in requests) == 1
+                text = "ok" if "system" not in body else "```json\n" + json.dumps(ANALYSIS_START if first else ANALYSIS) + "\n```"
                 route.fulfill(status=200, content_type="application/json",
                               headers={"access-control-allow-origin": "*"},
                               body=json.dumps({"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}))
 
             page.route(API, api)
             page.goto(url)
-            onboarding(page)
+            onboarding(page, pictures, requests)
             shot(page, "today-first")
             session(page)
             photos(page, pictures)
