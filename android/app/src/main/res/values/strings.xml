@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">FitVice</string>
+    <string name="title_activity_main">FitVice</string>
+    <string name="package_name">dk.baldissera.fitvice</string>
+    <string name="custom_url_scheme">dk.baldissera.fitvice</string>
+</resources>

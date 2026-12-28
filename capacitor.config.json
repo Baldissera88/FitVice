@@ -1,0 +1,8 @@
+{
+  "appId": "dk.baldissera.fitvice",
+  "appName": "FitVice",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  }
+}
