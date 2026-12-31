@@ -153,7 +153,7 @@ export function ring(value, max, label, sub) {
   return h('div', { class: 'ring' },
     h('svg', { viewBox: '0 0 128 128', 'aria-hidden': 'true' },
       h('circle', { class: 'ring-bg', cx: 64, cy: 64, r: R }),
-      h('circle', {
+      part > 0 && h('circle', {
         class: `ring-fg${part >= 1 ? ' full' : ''}`, cx: 64, cy: 64, r: R,
         'stroke-dasharray': `${part * C} ${C}`, transform: 'rotate(-90 64 64)',
       }),

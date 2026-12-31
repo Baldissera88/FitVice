@@ -3,6 +3,7 @@
 import { loadState, allPhotos, replaceAll, migrate, STATE_VERSION } from './store.js';
 import { blobToBase64 } from './coach.js';
 import { isoDate } from './nutrition.js';
+import { exerciseById, PLACES } from './program.js';
 
 export async function buildBackup(state) {
   const photos = [];
@@ -13,21 +14,17 @@ export async function buildBackup(state) {
   return { app: 'fitvice', v: state.v, exportedAt: new Date().toISOString(), state: { ...state, settings }, photos };
 }
 
-export async function exportBackup(state) {
-  const name = `fitvice-backup-${isoDate()}.json`;
-  const data = JSON.stringify(await buildBackup(state));
+/** Hands a text file to the share sheet on a phone, or downloads it. */
+async function shareFile(name, data, type) {
   const cap = window.Capacitor;
   if (cap?.isNativePlatform?.()) {
     const { Filesystem, Share } = cap.Plugins;
     const result = await Filesystem.writeFile({ path: name, data, directory: 'CACHE', encoding: 'utf8' });
-    try {
-      await Share.share({ title: name, url: result.uri });
-    } catch (error) {
-      if (!/cancel/i.test(error?.message || '')) throw error;
-    }
+    // A cancelled share sheet rejects too: the file then only sits in the cache.
+    await Share.share({ title: name, url: result.uri });
     return name;
   }
-  const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+  const url = URL.createObjectURL(new Blob([data], { type }));
   const link = document.createElement('a');
   link.href = url;
   link.download = name;
@@ -37,6 +34,34 @@ export async function exportBackup(state) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   return name;
 }
+
+export const exportBackup = async (state) => shareFile(
+  `fitvice-backup-${isoDate()}.json`, JSON.stringify(await buildBackup(state)), 'application/json',
+);
+
+// Semicolons and decimal commas, so a Danish spreadsheet opens it directly.
+const cell = (value) => {
+  let text = value === null || value === undefined ? '' : String(value);
+  if (typeof value === 'number') text = text.replace('.', ',');
+  else if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  return /[";\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
+export function buildCsv(state) {
+  const rows = [['dato', 'pas', 'sted', 'øvelse', 'sæt', 'type', 'kg', 'gentagelser']];
+  const done = state.sessions.filter((s) => s.finishedAt).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  for (const s of done) {
+    const count = {};
+    for (const set of s.sets.filter((x) => x.done)) {
+      count[set.exId] = (count[set.exId] || 0) + 1;
+      rows.push([isoDate(new Date(s.startedAt)), s.dayName, PLACES[s.place] || s.place, exerciseById(set.exId)?.name || set.exId,
+        count[set.exId], set.type === 'warmup' ? 'opvarmning' : 'arbejde', set.kg ?? null, set.reps]);
+    }
+  }
+  return `\ufeff${rows.map((r) => r.map(cell).join(';')).join('\r\n')}\r\n`;
+}
+
+export const exportCsv = (state) => shareFile(`fitvice-pas-${isoDate()}.csv`, buildCsv(state), 'text/csv');
 
 const jpegBlob = (base64) => {
   const binary = atob(base64);

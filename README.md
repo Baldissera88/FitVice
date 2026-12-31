@@ -13,7 +13,7 @@
 **[Download the latest release](../../releases/latest)**: `FitVice.apk`. It needs Android 8.0 or later.
 
 <p>
-  <img alt="Version 1.1.0" src="https://img.shields.io/badge/version-1.1.0-f2622e">
+  <img alt="Version 1.2.0" src="https://img.shields.io/badge/version-1.2.0-f2622e">
   <a href="../../actions/workflows/build.yml"><img alt="Build" src="../../actions/workflows/build.yml/badge.svg"></a>
   <img alt="Android 8.0 or later" src="https://img.shields.io/badge/Android-8.0%2B-3ddc84">
   <a href="LICENSE"><img alt="Vice Tools License" src="https://img.shields.io/badge/license-Vice%20Tools%20License-6b4fbb"></a>
@@ -27,34 +27,51 @@
 
 A new APK installs over the old one and keeps your data. Make a backup first all the same: **Indstillinger > Eksportér backup**.
 
-## What's new in 1.1
+## What's new in 1.2
 
-**1.1.0 "Start photo".** Setup now ends with a start photo. FitVice analyses it together with your weight, height, age and goal, tells you what to focus on, and builds the first program around it. You can skip the step and add photos later. See the [changelog](CHANGELOG.md).
+**1.2.0 "Coach".** FitVice now explains every change it makes, lets you fix every mistake, and judges progress on more than the scale.
+
+- Logging a planned set is one tap on **Som planlagt**. Warm-up sets, a plate line for barbell lifts, a note per exercise, undo and a typo check are on the session screen.
+- **For let / Passende / Hårdt** after an exercise steers the next weight, and each suggestion comes with a sentence that says why.
+- **Historik** shows every session. Edit or delete anything, and the progression is worked out again.
+- A photo focus no longer takes other muscles to zero, and **Program** shows what the extra sets cost.
+- **Kost** learns your real energy use from your weight trend and the days you mark **Dagen er færdig**.
+- **Mål** adds waist measurements and a verdict that knows recomposition can work while the weight stands still.
+- **Ugen der gik** sums up the week and gives one thing to do.
+
+See the [changelog](CHANGELOG.md) for the full list.
 
 ## Features
 
 The app is in Danish. The page names below are the names in the app.
 
-- **A rolling program (Program).** There is always one next session. Miss a day and the queue simply continues. You choose 1 to 7 days a week and can change it at any time; the split is rebuilt to fit.
-- **One program, four places.** When you start a session you say where you are: fitness centre, home with gear, home with bodyweight, or outdoors. Each exercise is picked for the gear you have there, and **Byt øvelse** swaps it for another that trains the same thing.
-- **It adapts from your log (I dag).** Reach the top of the rep range on every set and the weight goes up next time. Fall under the range two sessions in a row and it drops 10 %. A rest timer starts when you tick a set.
-- **Photos steer the program (Billeder).** The first check-in is the start photo in setup: **Dit fokus** shows what the analysis found and what it changed in your program. A check-in is three photos: front, side and back. Compare two check-ins with a slider. **Analysér** gives strengths, focus areas and posture notes, and **Brug i mit program** gives the focus areas more sets each week.
-- **Protein and energy (Kost).** Targets from your numbers and goal, with one-tap logging of common protein sources.
-- **An honest timeline (Mål).** A realistic date range for your target weight, then the date at your actual trend once you have three weeks of weigh-ins, and the one change that helps most.
-- **Backup (Indstillinger).** One file with everything, and restore from it.
+- **A rolling program (Program).** There is always one next session. Miss a day and the queue simply continues. You choose 1 to 7 days a week and can change it at any time. **Rediger** on a day swaps, adds, removes and reorders exercises, and your edits survive **Byg om**.
+- **One program, four places.** When you start a session you say where you are: fitness centre, home with gear, home with bodyweight, or outdoors. Each exercise is picked for the gear you have there and for your level, and **Byt øvelse** swaps it for another that trains the same thing.
+- **Fast logging (I dag).** **Som planlagt** ticks the next set with the suggested numbers. **+ Opvarmning** adds warm-up sets that do not count against you. The rest timer has its own place at the top, and the screen stays on during a session.
+- **Progression you can follow.** Each suggested weight has a reason under the exercise name. Weights go up when you reach the top of the rep range, wait when a jump would be too big for your plates, and come down after a break or two real misses. **Dagsform > Træt** makes the session lighter and never counts as a miss.
+- **History and records (Historik).** Every session can be opened, edited and deleted. Tap an exercise name for its records, a strength chart and its last sessions.
+- **Photos steer the program (Billeder).** The first check-in is the start photo in setup. Later check-ins are compared with the one before, area by area. **Brug i mit program** shows the extra sets and what they are taken from before you accept. When the photos are too unclear, FitVice says so and leaves the program alone.
+- **Energy that adapts (Kost).** Targets start from a formula. After ten days marked **Dagen er færdig**, FitVice works out your real energy use from your weight trend and what you ate. **Gemte måltider** adds a usual meal in one tap.
+- **A verdict, not just a number (Mål).** A smoothed weight trend, waist measurements and strength together decide whether you are on track. The advice never goes below a safe energy floor.
+- **The week in one screen (Ugen der gik).** Sessions, sets per muscle against the plan, strength, weight, waist, protein, what the app changed and why, and one thing to do.
+- **Backup (Indstillinger).** One file with everything, restore from it, and **Eksportér pas som CSV** for a spreadsheet. **I dag** reminds you when the last backup is more than two weeks old.
 
 <p>
   <img src="docs/images/onboarding-focus.png" alt="Dit fokus: the result of the start photo" width="240">
   <img src="docs/images/program-light.png" alt="The Program page" width="240">
+  <img src="docs/images/review-light.png" alt="Ugen der gik: the weekly review" width="240">
+</p>
+<p>
+  <img src="docs/images/history.png" alt="Historik: a session opened for editing" width="240">
+  <img src="docs/images/exercise.png" alt="An exercise page with records and strength chart" width="240">
   <img src="docs/images/photos-light.png" alt="The Photos page with the before and after slider" width="240">
-  <img src="docs/images/analysis-applied.png" alt="The program after a photo analysis" width="240">
 </p>
 
 ## Photo analysis
 
 The analysis needs your own Anthropic API key, which is paid by use. Enter it on the **Dit startbillede** step in setup, or later under **Indstillinger > API-nøgle**, where **Test nøgle** checks it. Without a key everything else works, and the photos are still there for comparing.
 
-The body-fat range and the focus areas are a rough visual estimate. Light, angle and pose change them. They are not medical advice.
+The body-fat range and the focus areas are a rough visual estimate. Light, angle and pose change them. The range is never used to calculate anything, and none of it is medical advice.
 
 ## Privacy and data
 

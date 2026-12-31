@@ -1,11 +1,13 @@
 // Settings: profile, API key, theme, backup and deletion.
 
-import { h, toast, dialog, confirmDialog, dateText } from '../ui.js';
+import { h, num, parseNum, toast, dialog, confirmDialog, dateText } from '../ui.js';
 import { fields, validate } from '../fields.js';
 import { testKey, DEFAULT_MODEL, CoachError } from '../coach.js';
-import { exportBackup, readBackup, applyBackup } from '../backup.js';
+import { exportBackup, exportCsv, readBackup, applyBackup } from '../backup.js';
+import { canNotify, askNotifyPermission, primeSound } from '../native.js';
+import { DEFAULT_GEAR } from '../program.js';
 import { clearAll, defaultState } from '../store.js';
-import { rebuild } from './program.js';
+import { rebuild, logChange } from './program.js';
 
 const REBUILD_KEYS = ['daysPerWeek', 'goal', 'equipment', 'homeItems', 'experience', 'minutes'];
 
@@ -23,6 +25,7 @@ function profileCard(ctx) {
     ctx.state.profile = p;
     await ctx.save();
     if (changed && await confirmDialog('Byg programmet om?', 'Du har ændret noget, der påvirker programmet. Dine vægte og din historik bevares.', 'Byg programmet om')) {
+      logChange(ctx.state, 'Programmet blev bygget om efter ændringer i profilen.');
       await rebuild(ctx);
       toast('Profil gemt, og programmet er bygget om.');
     } else toast('Profil gemt.');
@@ -85,6 +88,62 @@ function keyCard(ctx) {
   );
 }
 
+function sessionCard(ctx) {
+  const { settings } = ctx.state;
+  const save = () => ctx.save();
+  const field = (label, name, value, apply, hint) => h('label', { class: 'field' }, h('span', { class: 'label' }, label), h('input', {
+    type: 'text', inputmode: 'decimal', name, autocomplete: 'off', value,
+    onchange: async (e) => {
+      if (!apply(e.target.value)) { toast('Tallet kan ikke bruges.'); ctx.render(); return; }
+      await save();
+      toast('Gemt.');
+    },
+  }), hint ? h('span', { class: 'hint' }, hint) : null);
+  const within = (text, min, max) => {
+    const n = parseNum(text);
+    return n >= min && n <= max ? n : null;
+  };
+  const toggle = (label, hint, name, checked, onchange) => h('label', { class: 'choice' },
+    h('input', { type: 'checkbox', name, checked, onchange }), h('span', {}, h('strong', {}, label), hint ? h('small', {}, hint) : null));
+  return h('section', { class: 'card' },
+    h('h2', {}, 'Træning'),
+    field('Stangens vægt i kg', 'barKg', num(settings.barKg, 2), (text) => {
+      const n = within(text, 1, 40);
+      if (n) settings.barKg = n;
+      return !!n;
+    }),
+    field('Dine skiver i kg', 'plates', settings.plates.map((p) => num(p, 2)).join('; '), (text) => {
+      // Semicolons or spaces separate the plates, so decimal commas work.
+      const list = text.split(/[;\s]+/).map((x) => x.replace(/,$/, '')).filter(Boolean).map((x) => within(x, 0.25, 50));
+      if (list.length && list.every(Boolean)) settings.plates = [...new Set(list)].sort((a, b) => b - a);
+      else if (!text.trim()) settings.plates = [...DEFAULT_GEAR.plates];
+      else return false;
+      return true;
+    }, 'Adskil med semikolon, fx 20; 10; 5; 2,5; 1,25'),
+    field('Spring mellem håndvægte i kg', 'dumbbellStep', num(settings.dumbbellStep, 2), (text) => {
+      const n = within(text, 0.5, 10);
+      if (n) settings.dumbbellStep = n;
+      return !!n;
+    }),
+    h('div', { class: 'choices' },
+      toggle('Lyd når pausen er slut', null, 'sound', settings.sound, (e) => {
+        settings.sound = e.target.checked;
+        if (settings.sound) primeSound();
+        save();
+      }),
+      toggle('Besked når pausen er slut', canNotify() ? 'Virker også med slukket skærm' : 'Virker kun i appen på telefonen', 'restNotify', settings.restNotify, async (e) => {
+        const box = e.target;
+        if (box.checked && !(await askNotifyPermission())) {
+          box.checked = false;
+          toast('Telefonen gav ikke lov til beskeder.');
+        }
+        settings.restNotify = box.checked;
+        save();
+      }),
+    ),
+  );
+}
+
 function dataCard(ctx) {
   const file = h('input', {
     type: 'file', accept: 'application/json,.json', name: 'import', 'aria-label': 'Importér backup',
@@ -108,19 +167,34 @@ function dataCard(ctx) {
   return h('section', { class: 'card' },
     h('h2', {}, 'Data'),
     h('p', { class: 'muted small' }, 'Alt ligger på denne enhed. Tag en backup jævnligt. Filen indeholder dine billeder, så pas på den.'),
+    h('p', { class: 'small last-backup' }, `Sidste backup: ${ctx.state.settings.lastBackupAt ? dateText(ctx.state.settings.lastBackupAt) : 'aldrig'}`),
     h('div', { class: 'stack' },
       h('button', {
         type: 'button', class: 'btn',
         onclick: async () => {
           try {
             await exportBackup(ctx.state);
+            ctx.state.settings.lastBackupAt = new Date().toISOString();
+            await ctx.save();
             toast('Backup lavet.');
+            ctx.render();
           } catch {
-            toast('Backup mislykkedes.');
+            toast('Backup blev ikke gemt');
           }
         },
       }, 'Eksportér backup'),
       h('label', { class: 'btn file' }, 'Importér backup', file),
+      h('button', {
+        type: 'button', class: 'btn',
+        onclick: async () => {
+          try {
+            await exportCsv(ctx.state);
+            toast('CSV-fil lavet.');
+          } catch {
+            toast('CSV-filen blev ikke gemt');
+          }
+        },
+      }, 'Eksportér pas som CSV'),
       h('button', { type: 'button', class: 'btn danger', onclick: () => deleteAll(ctx) }, 'Slet alle data'),
     ),
   );
@@ -155,6 +229,7 @@ export function settings(ctx) {
   return h('div', {},
     h('h1', {}, 'Indstillinger'),
     profileCard(ctx),
+    sessionCard(ctx),
     keyCard(ctx),
     h('section', { class: 'card' },
       h('h2', {}, 'Udseende'),

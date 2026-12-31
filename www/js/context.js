@@ -1,10 +1,11 @@
 // Values derived from the state that several screens need.
 
-import { targets, sortedWeights, isoDate, addDays, estimateTimeline, toDate } from './nutrition.js';
+import { sortedWeights, isoDate, addDays, estimateTimeline, toDate } from './nutrition.js';
+import { targetsFor } from './review.js';
 
 export const latestWeight = (state) => sortedWeights(state.weights).at(-1)?.kg ?? null;
 
-export const dailyTargets = (state) => targets(state.profile, latestWeight(state) ?? 75);
+export const dailyTargets = (state) => targetsFor(state);
 
 export const finished = (state) => state.sessions.filter((s) => s.finishedAt);
 export const activeSession = (state) => state.sessions.find((s) => !s.finishedAt) || null;
@@ -23,12 +24,14 @@ export function proteinAverage(state) {
   return logged.length >= 3 ? logged.reduce((a, b) => a + b, 0) / logged.length : null;
 }
 
-export const timeline = (state) => estimateTimeline(state.profile, state.weights, state.sessions, {
-  proteinAvg: proteinAverage(state), proteinTarget: dailyTargets(state).proteinG,
-});
+export const timeline = (state) => {
+  const t = dailyTargets(state);
+  return estimateTimeline(state.profile, state.weights, state.sessions, {
+    proteinAvg: proteinAverage(state), proteinTarget: t.proteinG, targetKcal: t.kcal, floorKcal: t.floor,
+  });
+};
 
-export async function logWeight(ctx, kg) {
-  const date = isoDate();
+export async function logWeight(ctx, kg, date = isoDate()) {
   ctx.state.weights = sortedWeights(ctx.state.weights.filter((w) => w.date !== date).concat({ date, kg }));
   await ctx.save();
 }

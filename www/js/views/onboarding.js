@@ -5,9 +5,9 @@ import { fields, field, newProfile, validate } from '../fields.js';
 import { buildProgram, MUSCLE_NAMES, weeklySetsPerMuscle } from '../program.js';
 import { isoDate } from '../nutrition.js';
 import { downscale } from '../photos.js';
-import { analyseCheckin, POSES, CoachError } from '../coach.js';
+import { analyseCheckin, canApply, POSES, CoachError } from '../coach.js';
 import { putPhotos } from '../store.js';
-import { analysisView, priorityFrom } from './photos.js';
+import { analysisView, priorityFrom } from './analysis.js';
 
 export function onboarding(ctx) {
   const p = newProfile();
@@ -93,7 +93,7 @@ export function onboarding(ctx) {
     }
     state.profile = p;
     state.weights = [{ date: isoDate(), kg: weight }];
-    state.program = buildProgram(p, analysis ? priorityFrom(analysis) : {});
+    state.program = buildProgram(p, analysis && canApply(analysis) ? priorityFrom(analysis) : {});
     if (apiKey) state.settings.apiKey = apiKey;
     if (analysis) state.settings.photoConsent = true;
     await ctx.save();
@@ -142,7 +142,9 @@ export function onboarding(ctx) {
     const changed = Object.keys(now).filter((m) => now[m] !== base[m]);
     root.replaceChildren(
       h('h1', { tabindex: '-1' }, 'Dit fokus'),
-      h('p', { class: 'muted' }, 'Ud fra dine billeder og dine tal. Programmet er bygget efter det.'),
+      h('p', { class: 'muted' }, canApply(result)
+        ? 'Ud fra dine billeder og dine tal. Programmet er bygget efter det.'
+        : 'Ud fra dine billeder og dine tal. Programmet er bygget uden fokus, se hvorfor herunder.'),
       analysisView(ctx, result, { apply: false }),
       changed.length ? h('section', { class: 'card' },
         h('h3', {}, 'Det betyder i dit program'),

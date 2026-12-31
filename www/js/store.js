@@ -1,11 +1,11 @@
 // IndexedDB wrapper: one state document plus photo blobs.
 
-import { exerciseById, cleanPriority } from './program.js';
+import { exerciseById, cleanPriority, assignKeys, emptyCustom, rebuildExState, DEFAULT_GEAR } from './program.js';
 import { newProfile } from './fields.js';
 import { parseAnalysis, DEFAULT_MODEL } from './coach.js';
 
 const DB_NAME = 'fitvice';
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 let dbPromise = null;
 
 function open() {
@@ -42,8 +42,16 @@ export function defaultState() {
     sessions: [],
     exState: {},
     checkins: [],
-    food: { days: {} },
-    settings: { apiKey: '', model: DEFAULT_MODEL, theme: 'auto', photoConsent: false },
+    food: { days: {}, meals: [] },
+    measures: [],
+    custom: emptyCustom(),
+    exPrefs: {},
+    changeLog: [],
+    settings: {
+      apiKey: '', model: DEFAULT_MODEL, theme: 'auto', photoConsent: false,
+      barKg: DEFAULT_GEAR.barKg, plates: [...DEFAULT_GEAR.plates], dumbbellStep: DEFAULT_GEAR.dumbbellStep,
+      sound: true, restNotify: false, lastBackupAt: null,
+    },
   };
 }
 
@@ -59,14 +67,43 @@ function cleanAnalysis(a) {
   }
 }
 
+/**
+ * Version 2: program items get identity keys, per-item swaps move to the custom
+ * edits, and progression entries learn when they were last trained. Nothing is
+ * recomputed, so the suggested weights stay what they were.
+ */
+function toVersion2(s) {
+  if (s.program) {
+    assignKeys(s.program);
+    for (const day of s.program.days) {
+      for (const item of day.items) if (item.swaps) s.custom.swaps[item.key] = { ...item.swaps };
+    }
+  }
+  const replayed = rebuildExState(s.sessions, { experience: s.profile?.experience });
+  for (const [exId, entry] of Object.entries(s.exState)) {
+    const seen = replayed[exId];
+    s.exState[exId] = { ...entry, last: entry.last || seen?.last, lastKg: entry.lastKg ?? seen?.lastKg ?? entry.kg };
+  }
+}
+
 /** Brings stored or imported data up to the current shape. */
 export function migrate(input) {
   const base = defaultState();
   const s = { ...base, ...object(input) };
-  // Later versions add `if (s.v < n)` steps here.
+  const version = Number.isInteger(input?.v) ? input.v : STATE_VERSION;
   s.v = STATE_VERSION;
   s.settings = { ...base.settings, ...object(s.settings) };
-  s.food = { days: object(s.food?.days) };
+  s.food = { days: object(s.food?.days), meals: list(s.food?.meals).filter((m) => m?.id && m.name && m.proteinG >= 0 && m.kcal >= 0) };
+  s.measures = list(s.measures).filter((m) => typeof m?.date === 'string' && m.waistCm > 0);
+  s.exPrefs = object(s.exPrefs);
+  s.changeLog = list(s.changeLog).filter((c) => typeof c?.date === 'string' && typeof c.text === 'string').slice(-40);
+  const custom = object(s.custom);
+  s.custom = {
+    swaps: object(custom.swaps), removed: list(custom.removed), sets: object(custom.sets),
+    added: Object.fromEntries(Object.entries(object(custom.added))
+      .map(([day, items]) => [day, list(items).filter((i) => i?.key && i.slot && exerciseById(i.exId))])),
+    order: object(custom.order),
+  };
   s.exState = object(s.exState);
   s.weights = list(s.weights).filter((w) => typeof w?.date === 'string' && Number.isFinite(w.kg));
   s.checkins = list(s.checkins)
@@ -86,6 +123,7 @@ export function migrate(input) {
     && days.every((d) => list(d.items).every((i) => i?.slot && exerciseById(i.exId)));
   if (!usable) s.program = null;
   if (s.program) s.program = { ...s.program, priority: cleanPriority(object(s.program.priority)), nextIndex: Number(s.program.nextIndex) || 0 };
+  if (version < 2) toVersion2(s);
   if (s.profile) {
     const fallback = newProfile();
     const p = object(s.profile);

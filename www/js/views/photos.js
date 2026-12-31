@@ -3,12 +3,17 @@
 import { h, num, parseNum, toast, dialog, confirmDialog, objectUrl, uid, dateText } from '../ui.js';
 import { downscale, compareSlider } from '../photos.js';
 import { analyseCheckin, POSES, CoachError } from '../coach.js';
+import { analysisView } from './analysis.js';
 import { getPhoto, putPhotos, deletePhotos } from '../store.js';
-import { MUSCLE_NAMES, weeklySetsPerMuscle } from '../program.js';
 import { isoDate, sessionsPerWeek } from '../nutrition.js';
-import { logWeight } from '../context.js';
-import { rebuild } from './program.js';
+import { saveWeight } from './today.js';
 
+const TIPS = [
+  'Samme sted og samme lys som sidst, gerne lys forfra',
+  'Telefonen i hoftehøjde, ca. 2 meter væk',
+  'Samme tidspunkt på dagen, helst om morgenen',
+  'Tætsiddende eller let tøj, og stå afslappet',
+];
 const draft = { photos: {}, weight: '' };
 const busy = new Set();
 const view = { open: null, a: null, b: null, pose: 'front', side: false };
@@ -64,7 +69,9 @@ async function saveCheckin(ctx) {
     return;
   }
   ctx.state.checkins.push({ id, date: isoDate(), weightKg: weight, photoIds, analysis: null });
-  if (weight) await logWeight(ctx, weight); else await ctx.save();
+  // A weight far from the trend is kept on the check-in, but asks before it enters the log.
+  await ctx.save();
+  if (weight) await saveWeight(ctx, weight);
   draft.photos = {};
   draft.weight = '';
   view.open = id;
@@ -79,7 +86,7 @@ async function analyse(ctx, checkin) {
   if (!state.settings.photoConsent) {
     const ok = await confirmDialog(
       'Send billeder til analyse?',
-      'Billederne fra dette tjek og dine tal (alder, højde, vægt, mål) sendes til Anthropic med din egen API-nøgle. Billeder forlader kun telefonen, når du trykker Analysér.',
+      'Billederne fra dette tjek (og fra det forrige, så de kan sammenlignes) og dine tal (alder, højde, vægt, mål) sendes til Anthropic med din egen API-nøgle. Billeder forlader kun telefonen, når du trykker Analysér.',
       'Send og analysér',
     );
     if (!ok) return;
@@ -90,15 +97,21 @@ async function analyse(ctx, checkin) {
   view.open = checkin.id;
   ctx.render();
   try {
-    const photos = {};
-    for (const [pose, id] of Object.entries(checkin.photoIds)) {
-      const record = id ? await getPhoto(id) : null;
-      if (record) photos[pose] = record.blob;
-    }
+    const photosOf = async (c) => {
+      const out = {};
+      for (const [pose, id] of Object.entries(c.photoIds)) {
+        const record = id ? await getPhoto(id) : null;
+        if (record) out[pose] = record.blob;
+      }
+      return out;
+    };
     const all = byDate(state);
-    const previous = all.slice(0, all.findIndex((c) => c.id === checkin.id)).reverse().find((c) => c.analysis);
+    const earlier = all.slice(0, all.findIndex((c) => c.id === checkin.id)).reverse();
+    const analysed = earlier.find((c) => c.analysis);
+    const pictured = earlier.find((c) => Object.values(c.photoIds).some(Boolean));
     checkin.analysis = await analyseCheckin({
-      profile: state.profile, checkin, photos, previousAnalysis: previous?.analysis || null,
+      profile: state.profile, checkin, photos: await photosOf(checkin), previousAnalysis: analysed?.analysis || null,
+      previous: pictured ? { date: pictured.date, photos: await photosOf(pictured) } : null,
       weights: state.weights, adherence: sessionsPerWeek(state.sessions, isoDate(), state.weights[0]?.date), settings: state.settings,
     });
     await ctx.save();
@@ -109,41 +122,6 @@ async function analyse(ctx, checkin) {
     busy.delete(checkin.id);
     if (ctx.route() === 'photos') ctx.render();
   }
-}
-
-/** Extra weekly sets per focus muscle: the first gets most. */
-export const priorityFrom = (analysis) => Object.fromEntries(analysis.focus.map((f, i) => [f.muscle, i === 0 ? 3 : 2]));
-
-async function applyToProgram(ctx, analysis) {
-  const priority = priorityFrom(analysis);
-  const before = weeklySetsPerMuscle(ctx.state.program);
-  await rebuild(ctx, priority);
-  const after = weeklySetsPerMuscle(ctx.state.program);
-  const changed = Object.keys(after).filter((m) => after[m] !== before[m]);
-  const go = await dialog({
-    title: 'Programmet er opdateret',
-    body: changed.length
-      ? h('ul', { class: 'changes' }, changed.map((m) => h('li', {}, h('span', {}, MUSCLE_NAMES[m]), h('span', { class: 'numbers' }, `${before[m]} → ${after[m]} sæt om ugen`))))
-      : h('p', {}, 'Dit program havde allerede de prioriteter.'),
-    actions: [{ label: 'Se programmet', value: true, kind: 'primary' }, { label: 'Bliv her', value: false }],
-  });
-  if (go) ctx.go('program'); else ctx.render();
-}
-
-export function analysisView(ctx, a, { apply = true } = {}) {
-  const list = (title, items) => (items.length ? [h('h4', {}, title), h('ul', {}, items.map((x) => h('li', {}, x)))] : null);
-  return h('div', { class: 'analysis' },
-    h('p', { class: 'lead' }, a.summary),
-    a.changeSinceLast ? [h('h4', {}, 'Siden sidst'), h('p', {}, a.changeSinceLast)] : null,
-    list('Styrker', a.strengths),
-    a.focus.length ? [h('h4', {}, 'Fokusområder'), h('ul', { class: 'focus' }, a.focus.map((f) => h('li', {}, h('strong', {}, MUSCLE_NAMES[f.muscle]), h('span', {}, f.reason))))] : null,
-    list('Holdning', a.posture),
-    a.bodyFatRange ? [h('h4', {}, 'Fedtprocent (groft visuelt skøn)'), h('p', { class: 'fat numbers' }, `ca. ${num(a.bodyFatRange.low, 0)}–${num(a.bodyFatRange.high, 0)} %`),
-      h('p', { class: 'muted small' }, 'Kan nemt ramme flere procentpoint ved siden af. Brug den kun til at følge retningen.')] : null,
-    list('Gør det her', a.actions),
-    apply && a.focus.length ? h('button', { type: 'button', class: 'btn primary', onclick: () => applyToProgram(ctx, a) }, 'Brug i mit program') : null,
-    h('p', { class: 'muted small' }, 'Det er et visuelt skøn ud fra billeder, ikke lægelig rådgivning.'),
-  );
 }
 
 // ---------- History and comparison ----------
@@ -222,8 +200,10 @@ export async function photos(ctx) {
     h('h1', {}, 'Billeder'),
     h('section', { class: 'card' },
       h('h2', {}, 'Nyt tjek'),
+      Object.keys(draft.photos).length ? null : h('div', { class: 'checklist' },
+        h('strong', {}, 'Før første billede'),
+        h('ul', {}, TIPS.map((tip) => h('li', {}, tip)))),
       h('div', { class: 'slots' }, Object.keys(POSES).map((pose) => slotPicker(ctx, pose))),
-      h('p', { class: 'muted small' }, 'Samme lys, samme afstand og samme tidspunkt på dagen. Stå afslappet, i tætsiddende eller let tøj.'),
       h('label', { class: 'field' }, h('span', { class: 'label' }, 'Vægt i dag (valgfri)'), h('input', {
         type: 'text', inputmode: 'decimal', name: 'checkin-weight', autocomplete: 'off', value: draft.weight,
         oninput: (e) => { draft.weight = e.target.value; },

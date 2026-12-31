@@ -96,7 +96,7 @@ export function validate(p, keys) {
   const year = new Date().getFullYear();
   const rules = {
     name: () => !p.name && 'Skriv dit navn.',
-    birthYear: () => !(p.birthYear >= year - 100 && p.birthYear <= year - 13) && 'Skriv et fødselsår, fx 1988.',
+    birthYear: () => !(p.birthYear >= year - 100 && p.birthYear <= year - 16) && 'Skriv et fødselsår, fx 1988.',
     heightCm: () => !(p.heightCm >= 120 && p.heightCm <= 230) && 'Skriv højden i cm, fx 180.',
     weight: () => !(p.weight >= 35 && p.weight <= 300) && 'Skriv vægten i kg, fx 82,5.',
     places: () => !Object.values(p.equipment).some(Boolean) && 'Vælg mindst ét træningssted.',

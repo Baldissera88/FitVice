@@ -6,8 +6,12 @@ FitVice has no server and no account. Everything you enter stays in the app's ow
 
 Nothing, with two exceptions that you start yourself:
 
-- **Photo analysis.** When you press **Analysér og byg mit program** on the **Dit startbillede** step in setup, or **Analysér** on a check-in under **Billeder**, the photos of that check-in and your numbers (sex, birth year, height, weight history, goal, training days) are sent to the Anthropic API with your own API key. The answer is saved on the phone. The setup step says so above the button, and **Billeder** asks before the first time if you skipped that step. Anthropic's handling of what it receives follows the terms of your API account.
-- **Backup.** **Indstillinger > Eksportér backup** makes one file with your data and photos and opens Android's share sheet. You choose where it goes. The API key is never in the backup.
+- **Photo analysis.** When you press **Analysér og byg mit program** on the **Dit startbillede** step in setup, or **Analysér** on a check-in under **Billeder**, the photos of that check-in, the photos of the check-in before it (for the comparison) and your numbers (sex, birth year, height, weight history, goal, training days) are sent to the Anthropic API with your own API key. The answer is saved on the phone. The setup step says so above the button, and **Billeder** asks before the first time if you skipped that step. Anthropic's handling of what it receives follows the terms of your API account.
+- **Backup and export.** **Indstillinger > Eksportér backup** makes one file with your data and photos, and **Eksportér pas som CSV** makes a file with your sessions. Both open Android's share sheet, and you choose where the file goes. The API key is never in either file.
+
+## Notifications
+
+**Indstillinger > Besked når pausen er slut** asks Android for permission to show notifications. The notification is made on the phone when a rest ends. Nothing is sent anywhere.
 
 ## The API key
 

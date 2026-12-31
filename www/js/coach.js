@@ -13,11 +13,16 @@ export class CoachError extends Error {}
 
 const SYSTEM = `You are a supportive, factual strength and conditioning coach looking at progress photos.
 Use neutral, respectful language about the body. Never diagnose medical conditions, never suggest extreme diets or training, and never comment on attractiveness.
+Never advise eating less and never give calorie figures; the app works out energy itself.
 State uncertainty: photos are affected by light, angle, distance and pose. If the photos are unsuitable for an assessment, say so in "summary" and leave the lists short.
 If the person appears to be a minor, do not estimate body fat (use null) and keep the advice about training habits only.
 Answer in Danish with exactly one JSON object and nothing else, in this shape:
-{"summary": string, "strengths": [string], "focus": [{"muscle": string, "reason": string}], "posture": [string], "bodyFatRange": {"low": number, "high": number} or null, "changeSinceLast": string or null, "actions": [string]}
-"muscle" must be one of: ${MUSCLES.join(', ')}. Give at most 4 focus items and 3 to 5 concrete actions. "changeSinceLast" is null unless a previous analysis is provided.`;
+{"summary": string, "strengths": [string], "focus": [{"muscle": string, "reason": string}], "posture": [string], "bodyFatRange": {"low": number, "high": number} or null, "changeSinceLast": string or null, "changes": [{"area": string, "verdict": "clearly-better" | "slightly-better" | "no-visible-change" | "cannot-tell", "note": string}], "photoQuality": {"ok": boolean, "issues": [string]}, "confidence": "low" | "medium" | "high", "actions": [string]}
+"muscle" must be one of: ${MUSCLES.join(', ')}. Give at most 4 focus items and 3 to 5 concrete actions. "changeSinceLast" is null unless a previous analysis or earlier photos are provided.
+"changes" compares the earlier photos (labelled "Tidligere") with the current ones (labelled "Nu") region by region. Leave it empty when there are no earlier photos. Use "cannot-tell" whenever light, angle, distance, pose or clothing differ enough to explain the difference.
+"photoQuality.ok" is false when the photos are too dark, blurred, cropped, loosely clothed or inconsistent for a fair assessment; list the problems in "issues".
+"confidence" says how much weight the focus items deserve.
+"bodyFatRange" is a rough visual estimate at least 5 percentage points wide.`;
 
 function headers(apiKey) {
   return {
@@ -57,14 +62,20 @@ function profileText({ profile, checkin, previousAnalysis, weights, adherence })
   return lines.filter(Boolean).join('\n');
 }
 
-/** images: [{pose, base64}] in the order they should be sent. */
-export function buildRequest({ profile, checkin, images, previousAnalysis = null, weights = [], adherence = null, settings }) {
+/**
+ * images: [{pose, base64}] in the order they should be sent. `previous` is
+ * {date, images} from an earlier check-in, limited to poses that are also sent now.
+ */
+export function buildRequest({ profile, checkin, images, previous = null, previousAnalysis = null, weights = [], adherence = null, settings }) {
   const model = (settings.model || '').trim() || DEFAULT_MODEL;
   const content = [];
-  for (const img of images) {
-    content.push({ type: 'text', text: `Billede: ${POSES[img.pose] || img.pose}` });
+  const earlier = (previous?.images || []).filter((p) => images.some((i) => i.pose === p.pose));
+  const add = (label, img) => {
+    content.push({ type: 'text', text: label });
     content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img.base64 } });
-  }
+  };
+  for (const img of earlier) add(`Tidligere (${previous.date}): ${POSES[img.pose] || img.pose}`, img);
+  for (const img of images) add(earlier.length ? `Nu (${checkin?.date || isoDate()}): ${POSES[img.pose] || img.pose}` : `Billede: ${POSES[img.pose] || img.pose}`, img);
   content.push({ type: 'text', text: profileText({ profile, checkin, previousAnalysis, weights, adherence }) });
   return {
     url: API_URL,
@@ -82,6 +93,17 @@ export function buildRequest({ profile, checkin, images, previousAnalysis = null
 
 const str = (v, max = 600) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const strList = (v, max) => (Array.isArray(v) ? v.map((x) => str(x)).filter(Boolean).slice(0, max) : []);
+
+export const CHANGE_VERDICTS = {
+  'clearly-better': 'Tydeligt bedre',
+  'slightly-better': 'Lidt bedre',
+  'no-visible-change': 'Ingen synlig forskel',
+  'cannot-tell': 'Kan ikke afgøres',
+};
+export const CONFIDENCE = { low: 'Lav', medium: 'Middel', high: 'Høj' };
+
+/** Whether an analysis is sound enough to change the program on its own. */
+export const canApply = (a) => a.confidence !== 'low' && a.photoQuality?.ok !== false;
 
 export function parseAnalysis(text) {
   const fail = () => new CoachError('Svaret fra analysen kunne ikke læses. Prøv igen.');
@@ -109,8 +131,17 @@ export function parseAnalysis(text) {
 
   const low = data.bodyFatRange?.low;
   const high = data.bodyFatRange?.high;
-  const bodyFatRange = Number.isFinite(low) && Number.isFinite(high) && low >= 3 && high <= 65 && low <= high
+  let bodyFatRange = Number.isFinite(low) && Number.isFinite(high) && low >= 3 && high <= 65 && low <= high
     ? { low, high } : null;
+  // A photo cannot pin body fat down, so a narrow range is widened.
+  if (bodyFatRange && high - low < 5) {
+    const from = Math.max(3, Math.round((low + high) / 2 - 2.5));
+    bodyFatRange = { low: from, high: from + 5 };
+  }
+  const changes = (Array.isArray(data.changes) ? data.changes : [])
+    .map((c) => ({ area: str(c?.area, 80), verdict: CHANGE_VERDICTS[c?.verdict] ? c.verdict : 'cannot-tell', note: str(c?.note) }))
+    .filter((c) => c.area).slice(0, 8);
+  const quality = data.photoQuality;
 
   return {
     summary,
@@ -119,6 +150,9 @@ export function parseAnalysis(text) {
     posture: strList(data.posture, 6),
     bodyFatRange,
     changeSinceLast: str(data.changeSinceLast, 1000) || null,
+    changes,
+    photoQuality: { ok: quality?.ok !== false, issues: strList(quality?.issues, 5) },
+    confidence: ['low', 'medium', 'high'].includes(data.confidence) ? data.confidence : 'medium',
     actions: strList(data.actions, 5),
   };
 }
@@ -157,15 +191,21 @@ export function blobToBase64(blob) {
   });
 }
 
-/** photos: {front?: Blob, side?: Blob, back?: Blob} */
-export async function analyseCheckin({ photos, ...input }) {
-  if (!input.settings?.apiKey) throw new CoachError('Der mangler en API-nøgle. Tilføj den i Indstillinger.');
+const toImages = async (photos) => {
   const images = [];
   for (const pose of Object.keys(POSES)) {
-    if (photos[pose]) images.push({ pose, base64: await blobToBase64(photos[pose]) });
+    if (photos?.[pose]) images.push({ pose, base64: await blobToBase64(photos[pose]) });
   }
+  return images;
+};
+
+/** photos: {front?: Blob, side?: Blob, back?: Blob}; previous: {date, photos} */
+export async function analyseCheckin({ photos, previous = null, ...input }) {
+  if (!input.settings?.apiKey) throw new CoachError('Der mangler en API-nøgle. Tilføj den i Indstillinger.');
+  const images = await toImages(photos);
   if (!images.length) throw new CoachError('Tjekket har ingen billeder at analysere.');
-  const reply = await send(buildRequest({ ...input, images }));
+  const earlier = previous ? { date: previous.date, images: await toImages(previous.photos) } : null;
+  const reply = await send(buildRequest({ ...input, images, previous: earlier }));
   if (reply.stop_reason === 'refusal') throw new CoachError('Analysen blev afvist for disse billeder. Prøv med andre billeder.');
   const text = (reply.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   return parseAnalysis(text);

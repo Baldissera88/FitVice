@@ -1,6 +1,6 @@
 {
   "name": "fitvice",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "FitVice - a personal training app for Android",
   "author": "Daniel L. Baldissera",
@@ -10,9 +10,13 @@
     "sync": "cap sync android"
   },
   "dependencies": {
+    "@capacitor-community/keep-awake": "9.0.0",
     "@capacitor/android": "9.2.1",
+    "@capacitor/app": "9.0.3",
     "@capacitor/core": "9.2.1",
     "@capacitor/filesystem": "9.0.0",
+    "@capacitor/haptics": "9.0.0",
+    "@capacitor/local-notifications": "9.0.1",
     "@capacitor/share": "9.0.3"
   },
   "devDependencies": {

@@ -78,7 +78,11 @@ test('priority adds sets, at most four a week', () => {
         const before = weeklySetsPerMuscle(buildProgram(p))[muscle];
         const program = buildProgram(p, { [muscle]: 9 });
         const after = weeklySetsPerMuscle(program)[muscle];
-        assert.ok(after > before && after <= before + 4, `${days}d ${minutes}m ${muscle}: ${before} -> ${after}`);
+        const where = `${days}d ${minutes}m ${muscle}: ${before} -> ${after}`;
+        // A full week with short sessions may have nothing to give; the app says how much it got.
+        assert.ok(after >= before && after <= before + 4, where);
+        assert.equal(program.priorityGranted[muscle], after - before, where);
+        if (minutes >= 60 && days >= 2) assert.ok(after > before, where);
         assert.equal(program.priority[muscle], 4);
         for (const day of program.days) assert.ok(estimateMinutes(day) <= minutes * 1.1);
       }
@@ -106,7 +110,10 @@ test('progression goes up when every set reaches the top', () => {
   state = applyResult(state, 'bench-press', sets(62.5, 8, 8, 7), item);
   assert.equal(nextTarget('bench-press', state, item).kg, 62.5);
   assert.equal(applyResult({}, 'back-squat', sets(100, 10, 10, 10), item)['back-squat'].kg, 105);
-  assert.equal(applyResult({}, 'db-bench-press', sets(8, 10, 10, 10), item)['db-bench-press'].kg, 9);
+  assert.equal(applyResult({}, 'db-bench-press', sets(10, 10, 10, 10), item)['db-bench-press'].kg, 12);
+  // 8 to 10 kg is a 25 % jump: more reps first.
+  const light = applyResult({}, 'db-bench-press', sets(8, 10, 10, 10), item);
+  assert.deepEqual([light['db-bench-press'].kg, nextTarget('db-bench-press', light, item).repMax], [8, 12]);
   // Fewer sets than planned is not a success.
   assert.equal(applyResult({}, 'bench-press', sets(60, 10), item)['bench-press'].kg, 60);
 });
@@ -124,6 +131,8 @@ test('two misses in a row deload by 10 %', () => {
 test('bodyweight adds reps and then suggests a harder variation', () => {
   let state = applyResult({}, 'push-up', sets(0, 9, 8, 8), item);
   assert.equal(nextTarget('push-up', state, item).reps, 9);
+  state = applyResult(state, 'push-up', sets(0, 15, 15, 15), item);
+  assert.equal(nextTarget('push-up', state, item).kind, 'up');
   state = applyResult(state, 'push-up', sets(0, 15, 15, 15), item);
   const next = nextTarget('push-up', state, item);
   assert.equal(next.kind, 'harder');
@@ -145,10 +154,10 @@ test('nutrition targets and floors', () => {
   assert.ok(Math.abs(activityFactor(7) - 1.7) < 1e-9);
   assert.equal(activityFactor(10), 1.75);
   const small = profile({ sex: 'f', heightCm: 150, birthYear: 1950, goal: 'fatloss', daysPerWeek: 1 });
-  const low = targets(small, 42, 2026);
+  const low = targets(small, 46, 2026);
   assert.equal(low.kcal, 1200);
   assert.ok(low.floorUsed);
-  assert.equal(targets({ ...small, sex: 'm' }, 42, 2026).kcal, 1500);
+  assert.equal(targets({ ...small, sex: 'm' }, 46, 2026).kcal, 1500);
 });
 
 const weighIns = (start, perWeek, weeks) => Array.from({ length: weeks * 2 + 1 }, (_, i) => ({
@@ -175,7 +184,9 @@ test('timeline dates are ordered and status follows the trend', () => {
 });
 
 test('weight maths and strength trend', () => {
-  assert.ok(Math.abs(weightTrend(weighIns(90, -0.5, 5)) + 0.5) < 0.05);
+  const trend5 = weightTrend(weighIns(90, -0.5, 5), { today: '2026-11-05' });
+  assert.ok(Math.abs(trend5.rate + 0.5) < 0.05, String(trend5.rate));
+  assert.equal(trend5.confidence, 'ok');
   assert.equal(movingAverage(weighIns(90, 0, 4)).at(-1).kg, 90);
   assert.equal(Math.round(epley(100, 6)), 120);
   const session = (day, kg) => ({ startedAt: `2026-12-0${day}T10:00:00Z`, finishedAt: 'x', sets: [{ exId: 'bench-press', kg, reps: 6, done: true }] });

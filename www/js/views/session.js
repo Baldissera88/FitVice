@@ -1,163 +1,199 @@
-// Live session: one exercise at a time, rest timer and summary.
+// Live session: one exercise per screen, with a dock for the next action.
 
-import { h, num, parseNum, toast, dialog, confirmDialog, uid, dateText } from '../ui.js';
+import { h, num, parseNum, toast, dialog, confirmDialog, dateText } from '../ui.js';
 import {
-  resolveExercise, alternatives, gearForPlace, exerciseById, nextTarget, applyResult, repRange,
-  usesWeight, loadType, PLACES,
+  alternatives, gearForPlace, exerciseById, repRange, usesWeight, loadType, PLACES, EFFORT,
+  plates, warmupRamp, records, beatsRecord, isWork, primaryPlace,
 } from '../program.js';
-import { bestE1rm } from '../nutrition.js';
+import { swapItem } from '../edits.js';
 import { activeSession, finished } from '../context.js';
+import { keepAwake, primeSound } from '../native.js';
+import { showTimer, startRest, clearRest } from './rest.js';
+import { exLink, setText, numberBox, confirmValue, pickExercise } from './shared.js';
+import { prefill, targetFor, finish, discard, summaryPage } from './session-flow.js';
 
-function prefill(ctx, entry, i) {
-  const target = nextTarget(entry.exId, ctx.state.exState, entry);
-  return Array.from({ length: entry.sets }, () => ({ i, exId: entry.exId, kg: target.kg, reps: target.reps, rpe: null, done: false }));
-}
+const EFFORT_WAIT_MS = 4000;
+// Which exercise is waiting for its effort tap. The session remembers it across a reload.
+let asking = null;
+let cueOpen = null;
 
-export async function startSession(ctx, day, place) {
-  const { state } = ctx;
-  if (activeSession(state)) { ctx.go('session'); return; }
-  const gear = gearForPlace(state.profile, place);
-  const used = [];
-  const plan = day.items.map((item, itemIndex) => {
-    const preferred = item.swaps?.[place] || item.exId;
-    const ex = resolveExercise(item.slot, gear, state.exState, { preferred, exclude: used });
-    used.push(ex.id);
-    return { slot: item.slot, exId: ex.id, sets: item.sets, repMin: item.repMin, repMax: item.repMax, restSec: item.restSec, itemIndex };
-  });
-  const session = {
-    id: uid(), dayId: day.id, dayName: day.name, startedAt: new Date().toISOString(), finishedAt: null, place,
-    plan, sets: [], cursor: 0, restUntil: null,
-    runPlan: day.run || null, run: day.run ? { km: null, minutes: null } : null,
-  };
-  session.sets = plan.flatMap((entry, i) => prefill(ctx, entry, i));
-  state.sessions.push(session);
-  await ctx.save();
-  ctx.go('session');
-}
-
-// ---------- Rest timer ----------
-
-let timerHandle = null;
-
-export function stopTimer() {
-  clearInterval(timerHandle);
-  timerHandle = null;
-  document.getElementById('rest').hidden = true;
-}
-
-export function showTimer(ctx) {
-  stopTimer();
-  const session = activeSession(ctx.state);
-  if (!session?.restUntil || session.restUntil <= Date.now()) return;
-  const box = document.getElementById('rest');
-  const time = h('strong', { class: 'numbers' });
-  const shift = (seconds) => { session.restUntil += seconds * 1000; ctx.save(); tick(); };
-  box.replaceChildren(
-    h('span', {}, 'Pause'), time,
-    h('button', { type: 'button', class: 'btn small', onclick: () => shift(30) }, '+30 s'),
-    h('button', { type: 'button', class: 'btn small', onclick: () => { session.restUntil = null; ctx.save(); stopTimer(); } }, 'Spring over'),
-  );
-  function tick() {
-    const left = Math.ceil((session.restUntil - Date.now()) / 1000);
-    if (left <= 0) {
-      navigator.vibrate?.([200, 100, 200]);
-      session.restUntil = null;
-      ctx.save();
-      stopTimer();
-      toast('Pausen er slut. Næste sæt!');
-      return;
-    }
-    time.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+function stopAsking() {
+  if (asking) {
+    clearTimeout(asking.timer);
+    delete asking.session.asking;
   }
-  box.hidden = false;
-  tick();
-  timerHandle = setInterval(tick, 250);
+  asking = null;
 }
 
-// ---------- Screen ----------
+/** Any sign that the user is busy stops the auto-advance; the question itself stays. */
+function holdEffort() {
+  if (!asking) return;
+  clearTimeout(asking.timer);
+  asking.timer = null;
+}
+if (typeof document !== 'undefined') {
+  for (const type of ['pointerdown', 'focusin', 'input', 'keydown']) document.addEventListener(type, holdEffort, true);
+}
 
-function lastTime(state, exId) {
+const own = (session, index) => session.sets.filter((s) => s.i === index);
+const STEP = { barbell: 2.5, machine: 2.5, dumbbell: 2, kettlebell: 4 };
+
+function stepFor(state, ex) {
+  return state.exPrefs[ex.id]?.step || (loadType(ex) === 'dumbbell' ? state.settings.dumbbellStep : STEP[loadType(ex)]);
+}
+
+/** Work sets of the last finished session with this exercise. */
+function previousSets(state, exId) {
   for (const s of finished(state).slice().sort((a, b) => b.startedAt.localeCompare(a.startedAt))) {
     const sets = s.sets.filter((x) => x.exId === exId && x.done);
-    if (sets.length) {
-      const ex = exerciseById(exId);
-      const text = sets.map((x) => (usesWeight(ex) ? `${num(x.kg)}×${x.reps}` : `${x.reps}`)).join(', ');
-      return `Sidst (${dateText(s.startedAt, { day: 'numeric', month: 'short' })}): ${text}${ex.timed ? ' s' : ''}`;
-    }
+    if (sets.length) return { date: s.startedAt, work: sets.filter(isWork) };
   }
-  return 'Første gang med denne øvelse';
+  return null;
 }
 
-function numberBox(value, { step, label, onChange }) {
-  const input = h('input', {
-    type: 'text', inputmode: 'decimal', 'aria-label': label, autocomplete: 'off', value: value != null ? num(value, 2) : '', placeholder: '–',
-    onchange: () => {
-      const n = parseNum(input.value);
-      onChange(n === null ? null : Math.max(0, n));
-    },
-    onfocus: () => input.select(),
-  });
-  const bump = (dir) => {
-    const next = Math.max(0, (parseNum(input.value) || 0) + dir * step);
-    input.value = num(next, 2);
-    onChange(next);
-  };
-  return h('div', { class: 'numbox' },
-    h('button', { type: 'button', class: 'step', 'aria-label': `${label}: mindre`, onclick: () => bump(-1) }, '−'),
-    input,
-    h('button', { type: 'button', class: 'step', 'aria-label': `${label}: mere`, onclick: () => bump(1) }, '+'),
-  );
+// ---------- Actions ----------
+
+async function goTo(ctx, session, page) {
+  stopAsking();
+  session.cursor = page;
+  await ctx.save();
+  await ctx.render();
+  window.scrollTo(0, 0);
 }
 
-const STEP = { barbell: 2.5, machine: 2.5, dumbbell: 1, kettlebell: 4 };
+async function answerEffort(ctx, session, index, effort) {
+  const entry = session.plan[index];
+  if (effort) entry.effort = effort;
+  // The timeout never pulls the screen away from under an open dialog.
+  if (!effort && document.querySelector('dialog[open]')) return;
+  stopAsking();
+  await ctx.save();
+  const last = session.plan.length + (session.run ? 1 : 0) - 1;
+  if (ctx.route() !== 'session' || session.cursor !== index) return;
+  if (index < last) await goTo(ctx, session, index + 1);
+  else ctx.render();
+}
 
-function setRows(ctx, session, index) {
+async function tickSet(ctx, session, index, set) {
   const entry = session.plan[index];
   const ex = exerciseById(entry.exId);
+  if (set.done) {
+    set.done = false;
+    stopAsking();
+    clearRest(ctx, session);
+    ctx.render();
+    return;
+  }
   const weighted = usesWeight(ex);
-  const sets = session.sets.filter((s) => s.i === index);
-  const repLabel = ex.timed ? 'Sek.' : 'Reps';
+  if (!set.reps || (weighted && set.kg === null)) {
+    toast(weighted && set.kg === null ? 'Skriv vægten først.' : 'Skriv antallet først.');
+    return;
+  }
+  primeSound();
+  if (weighted) {
+    const kg = await confirmValue(entry.exId, 'kg', set.kg, ctx.state.sessions, confirmedSets(session));
+    if (kg === undefined) return;
+    set.kg = kg;
+    remember(session, entry.exId, kg);
+  }
+  set.done = true;
+  if (set.type !== 'warmup') startRest(ctx, session, entry.restSec);
+  const work = own(session, index).filter(isWork);
+  const ask = set.type !== 'warmup' && work.every((s) => s.done);
+  if (ask) {
+    stopAsking();
+    session.asking = index;
+    asking = { id: session.id, session, index, timer: null };
+  }
+  const question = asking;
+  await ctx.save();
+  await ctx.render();
+  showTimer(ctx);
+  // Armed after rendering, so restoring focus does not count as the user doing something.
+  if (ask && asking === question) question.timer = setTimeout(() => answerEffort(ctx, session, index, null), EFFORT_WAIT_MS);
+}
 
-  return h('div', { class: `sets${weighted ? '' : ' no-kg'}` },
-    h('div', { class: 'set head', 'aria-hidden': 'true' }, h('span', {}, 'Sæt'), weighted ? h('span', {}, 'Kg') : null, h('span', {}, repLabel), h('span', {}, 'Klar')),
-    sets.map((set, n) => h('div', { class: `set${set.done ? ' done' : ''}` },
-      h('span', { class: 'numbers' }, String(n + 1)),
-      weighted ? numberBox(set.kg, {
-        step: STEP[loadType(ex)], label: `Sæt ${n + 1} kg`,
-        onChange: (v) => {
-          const old = set.kg;
-          set.kg = v;
-          // Carry the new weight to later sets that still had the old one.
-          sets.slice(n + 1).forEach((later, k) => {
-            if (!later.done && (later.kg === old || later.kg === null)) {
-              later.kg = v;
-              const box = document.querySelector(`input[aria-label="Sæt ${n + k + 2} kg"]`);
-              if (box) box.value = v === null ? '' : num(v, 2);
-            }
-          });
-          ctx.save();
-        },
-      }) : null,
-      numberBox(set.reps, {
-        step: ex.timed ? 5 : 1, label: `Sæt ${n + 1} ${repLabel.toLowerCase()}`,
-        onChange: (v) => { set.reps = v === null ? null : Math.round(v); ctx.save(); },
-      }),
-      h('button', {
-        type: 'button', class: 'tick', 'aria-pressed': String(set.done), 'aria-label': `Sæt ${n + 1} gennemført`,
-        onclick: async () => {
-          if (!set.done && (!set.reps || (weighted && set.kg === null))) {
-            toast(weighted && set.kg === null ? 'Skriv vægten først.' : 'Skriv antallet først.');
-            return;
-          }
-          set.done = !set.done;
-          if (set.done) session.restUntil = Date.now() + entry.restSec * 1000;
-          await ctx.save();
-          await ctx.render();
-          if (set.done) showTimer(ctx);
-        },
-      }, h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, h('path', { d: 'M5 13l4 4L19 7' }))),
-    )),
-  );
+// Weights already confirmed today are not questioned again.
+const confirmedSets = (session) => [
+  ...session.sets.filter((s) => s.done),
+  ...Object.entries(session.confirmed || {}).map(([exId, kg]) => ({ exId, kg, reps: 1, done: true })),
+];
+const remember = (session, exId, kg) => {
+  session.confirmed = { ...session.confirmed, [exId]: Math.max(kg, session.confirmed?.[exId] || 0) };
+};
+
+async function setMenu(ctx, session, index, set) {
+  const choice = await dialog({
+    title: set.type === 'warmup' ? 'Opvarmningssæt' : 'Sæt',
+    actions: [
+      { label: set.type === 'warmup' ? 'Gør til arbejdssæt' : 'Markér som opvarmning', value: 'type' },
+      set.done ? { label: 'Fortryd afkrydsning', value: 'undo' } : null,
+      { label: 'Fjern sæt', value: 'remove', kind: 'danger' },
+      { label: 'Annuller', value: null },
+    ].filter(Boolean),
+  });
+  if (!choice) return;
+  if (choice === 'type') set.type = set.type === 'warmup' ? 'work' : 'warmup';
+  if (choice === 'undo') set.done = false;
+  if (choice === 'remove') {
+    if (own(session, index).length === 1) { toast('Der skal være mindst ét sæt. Spring øvelsen over i stedet.'); return; }
+    session.sets.splice(session.sets.indexOf(set), 1);
+  }
+  stopAsking();
+  await ctx.save();
+  ctx.render();
+}
+
+async function addWarmup(ctx, session, index) {
+  const entry = session.plan[index];
+  const ex = exerciseById(entry.exId);
+  const sets = own(session, index);
+  if (sets.some((s) => s.type === 'warmup')) { toast('Opvarmningen er allerede lagt ind.'); return; }
+  const kg = sets.find((s) => isWork(s) && s.kg)?.kg;
+  if (!kg) { toast('Skriv arbejdsvægten på første sæt, så regner vi opvarmningen ud.'); return; }
+  const ramp = warmupRamp(kg, ex, ctx.state.settings);
+  if (!ramp.length) { toast('Vægten er så let, at der ikke behøves opvarmningssæt.'); return; }
+  const at = session.sets.indexOf(sets[0]);
+  session.sets.splice(at, 0, ...ramp.map((r) => ({ i: index, exId: entry.exId, kg: r.kg, reps: r.reps, rpe: null, done: false, type: 'warmup' })));
+  await ctx.save();
+  ctx.render();
+}
+
+async function addSet(ctx, session, index) {
+  const sets = own(session, index);
+  const last = sets.filter(isWork).at(-1) || sets.at(-1);
+  const copy = { ...last, done: false };
+  delete copy.type;
+  session.sets.splice(session.sets.indexOf(sets.at(-1)) + 1, 0, copy);
+  stopAsking();
+  await ctx.save();
+  ctx.render();
+}
+
+/** Puts another exercise in the slot and remembers it for this place. */
+async function useExercise(ctx, session, index, exId) {
+  const entry = session.plan[index];
+  const done = own(session, index).filter((s) => s.done);
+  entry.exId = exId;
+  entry.skipped = false;
+  delete entry.effort;
+  // Keep what was already done with the old exercise.
+  const fresh = prefill(ctx, session, entry, index).slice(done.filter(isWork).length);
+  session.sets = session.sets.filter((s) => s.i !== index).concat(done, fresh).sort((a, b) => a.i - b.i);
+  const { state } = ctx;
+  if (entry.key) {
+    const day = state.program.days.find((d) => d.items.some((i) => i.key === entry.key));
+    const item = day?.items.find((i) => i.key === entry.key);
+    // Program and Today list the main place, so only a swap made there changes what they name.
+    if (item && session.place === primaryPlace(state.profile)) swapItem(state.program, state.custom, day, item, exId, session.place);
+    else {
+      state.custom.swaps[entry.key] = { ...state.custom.swaps[entry.key], [session.place]: exId };
+      if (item) item.swaps = { ...item.swaps, [session.place]: exId };
+    }
+  }
+  stopAsking();
+  await ctx.save();
+  ctx.render();
 }
 
 async function swap(ctx, session, index) {
@@ -166,54 +202,174 @@ async function swap(ctx, session, index) {
   const taken = session.plan.map((p) => p.exId);
   const options = alternatives(entry.slot, gear, entry.exId).filter((e) => !taken.includes(e.id));
   if (!options.length) { toast('Der er ingen andre øvelser til dette sted.'); return; }
-  const picked = await dialog({
-    title: 'Byt øvelse',
-    body: (close) => h('div', { class: 'stack scroll' }, options.map((e) => h('button', { type: 'button', class: 'btn left', onclick: () => close(e.id) }, e.name))),
-    actions: [{ label: 'Annuller', value: null }],
+  const picked = await pickExercise('Byt øvelse', options);
+  if (picked) await useExercise(ctx, session, index, picked);
+}
+
+async function editNote(ctx, exId) {
+  let text = ctx.state.exPrefs[exId]?.note || '';
+  const ok = await dialog({
+    title: 'Note til øvelsen',
+    body: h('input', { type: 'text', name: 'note', maxlength: 120, autocomplete: 'off', 'aria-label': 'Note', value: text, placeholder: 'fx sæde 4, smalt greb', oninput: (e) => { text = e.target.value; } }),
+    actions: [{ label: 'Gem note', value: true, kind: 'primary' }, { label: 'Annuller', value: false }],
   });
-  if (!picked) return;
-  const done = session.sets.filter((s) => s.i === index && s.done);
-  entry.exId = picked;
-  entry.skipped = false;
-  // Keep what was already done with the old exercise.
-  const fresh = prefill(ctx, entry, index).slice(done.length);
-  session.sets = session.sets.filter((s) => s.i !== index).concat(done, fresh).sort((a, b) => a.i - b.i);
-  // Remember the choice for this place.
-  const item = ctx.state.program.days.find((d) => d.id === session.dayId)?.items[entry.itemIndex];
-  if (item && item.slot.muscle === entry.slot.muscle) item.swaps = { ...item.swaps, [session.place]: picked };
+  if (!ok) return;
+  ctx.state.exPrefs[exId] = { ...ctx.state.exPrefs[exId], note: text.trim() };
   await ctx.save();
   ctx.render();
 }
 
-function exercisePage(ctx, session, index, move) {
+async function more(ctx, session, index) {
+  const entry = session.plan[index];
+  const choice = await dialog({
+    title: 'Mere',
+    actions: [
+      entry ? { label: 'Spring øvelse over', value: 'skip' } : null,
+      entry ? { label: 'Note til øvelsen', value: 'note' } : null,
+      { label: 'Afslut træning', value: 'finish' },
+      { label: 'Kassér', value: 'discard', kind: 'danger' },
+      { label: 'Annuller', value: null },
+    ].filter(Boolean),
+  });
+  if (choice === 'skip') {
+    entry.skipped = true;
+    const last = session.plan.length + (session.run ? 1 : 0) - 1;
+    await goTo(ctx, session, Math.min(last, index + 1));
+  }
+  if (choice === 'note') await editNote(ctx, entry.exId);
+  if (choice === 'finish') await finish(ctx, session);
+  if (choice === 'discard' && await confirmDialog('Kassér træning?', 'Det loggede i dette pas slettes.', 'Kassér', 'danger')) await discard(ctx, session);
+}
+
+// ---------- Screen ----------
+
+function setRows(ctx, session, index) {
+  const { state } = ctx;
+  const entry = session.plan[index];
+  const ex = exerciseById(entry.exId);
+  const weighted = usesWeight(ex);
+  const sets = own(session, index);
+  const repLabel = ex.timed ? 'Sek.' : 'Reps';
+  const before = previousSets(state, entry.exId);
+  const record = records(finished(state))[entry.exId];
+  let work = 0;
+  let warm = 0;
+  let best = record;
+
+  return h('div', { class: `sets${weighted ? '' : ' no-kg'}` },
+    h('div', { class: 'set head', 'aria-hidden': 'true' }, h('span', {}, 'Sæt'), weighted ? h('span', {}, 'Kg') : null, h('span', {}, repLabel), h('span', {}, 'Klar')),
+    sets.map((set) => {
+      const warmup = set.type === 'warmup';
+      const n = warmup ? ++warm : ++work;
+      const name = warmup ? `Opvarmning ${n}` : `Sæt ${n}`;
+      const old = warmup ? null : before?.work[n - 1];
+      const isRecord = beatsRecord(best, ex, set);
+      // A later set has to beat this one too.
+      if (isRecord) best = records([{ finishedAt: 'x', startedAt: session.startedAt, sets: sets.filter((s) => s.done) }])[entry.exId];
+      const box = (field, label, step) => numberBox(set[field], {
+        step, label,
+        onBad: () => toast('Skriv et tal, fx 60 eller 62,5.'),
+        onChange: (raw, input, { stepped } = {}) => {
+          const value = field === 'reps' && raw !== null ? Math.round(raw) : raw;
+          const save = (v) => {
+            const was = set[field];
+            set[field] = v;
+            if (field === 'kg') {
+              // Carry the new weight to later sets that still had the old one.
+              sets.slice(sets.indexOf(set) + 1).forEach((later) => {
+                if (!later.done && later.type === set.type && !warmup && (later.kg === was || later.kg === null)) later.kg = v;
+              });
+              for (const row of input.closest('.sets').querySelectorAll('[data-set]')) {
+                const target = sets[Number(row.dataset.set)];
+                const other = row.querySelector('input[data-field="kg"]');
+                if (target !== set && other) other.value = target.kg === null ? '' : num(target.kg, 2);
+              }
+            }
+            if (set.done && (!set.reps || (weighted && set.kg === null))) {
+              set.done = false;
+              stopAsking();
+              ctx.save();
+              ctx.render();
+              return;
+            }
+            ctx.save();
+            if (set.done) ctx.render();
+          };
+          // Steppers move in small steps; typed numbers are checked before they are stored.
+          const ok = stepped || value === null || confirmValue(entry.exId, field, value, state.sessions, confirmedSets(session));
+          if (ok === true) { save(value); return; }
+          ok.then((answer) => {
+            if (answer === undefined) { input.value = set[field] === null ? '' : num(set[field], 2); return; }
+            if (answer !== value) input.value = num(answer, 2);
+            if (field === 'kg' && answer !== null) remember(session, entry.exId, answer);
+            save(answer);
+          });
+        },
+      });
+      const kgBox = weighted ? box('kg', `${name} kg`, stepFor(state, ex)) : null;
+      kgBox?.querySelector('input').setAttribute('data-field', 'kg');
+      return h('div', { class: `set${set.done ? ' done' : ''}${warmup ? ' warm' : ''}`, 'data-set': String(sets.indexOf(set)) },
+        h('button', { type: 'button', class: 'set-no numbers', 'aria-label': `${name}: valg`, onclick: () => setMenu(ctx, session, index, set) },
+          warmup ? 'Opv.' : String(n), h('span', { 'aria-hidden': 'true' }, '⋮')),
+        kgBox,
+        box('reps', `${name} ${repLabel.toLowerCase()}`, ex.timed ? 5 : 1),
+        h('button', {
+          type: 'button', class: 'tick', 'aria-pressed': String(set.done), 'aria-label': `${name} gennemført`,
+          onclick: () => tickSet(ctx, session, index, set),
+        }, h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, h('path', { d: 'M5 13l4 4L19 7' }))),
+        isRecord ? h('p', { class: 'set-note record', role: 'status' }, `Ny rekord: ${weighted ? `${num(set.kg, 2)} kg × ${set.reps}` : `${set.reps}${ex.timed ? ' s' : ''}`}`)
+          : old ? h('p', { class: 'set-note' }, `sidst ${setText(old, ex)}`) : null,
+      );
+    }),
+  );
+}
+
+function plateLine(ctx, session, index) {
+  const ex = exerciseById(session.plan[index].exId);
+  if (loadType(ex) !== 'barbell') return null;
+  const sets = own(session, index);
+  const kg = (sets.find((s) => !s.done && s.kg) || sets.filter((s) => s.kg).at(-1))?.kg;
+  if (!kg) return null;
+  const { barKg, plates: plateSet } = ctx.state.settings;
+  const load = plates(kg, barKg, plateSet);
+  const side = load.perSide.length ? load.perSide.map((p) => num(p, 2)).join(' + ') : 'ingen';
+  return h('p', { class: 'plates muted small' },
+    `Skiver pr. side ved ${num(kg, 2)} kg: ${side}${load.exact ? '' : ` (nærmeste er ${num(load.total, 2)} kg)`}`);
+}
+
+function exercisePage(ctx, session, index) {
+  const { state } = ctx;
   const entry = session.plan[index];
   const ex = exerciseById(entry.exId);
   const { repMin, repMax } = repRange(entry, ex);
-  const target = nextTarget(entry.exId, ctx.state.exState, entry);
+  const target = targetFor(ctx, session, entry);
+  const note = state.exPrefs[entry.exId]?.note;
+  const before = previousSets(state, entry.exId);
+  const open = cueOpen === entry.exId;
   return h('div', {},
-    h('h1', { class: 'ex-name' }, ex.name),
-    h('p', { class: 'muted' }, `${entry.sets} × ${repMin}–${repMax}${ex.timed ? ' sekunder' : ''} · pause ${entry.restSec} s`),
+    h('h1', { class: 'ex-name' }, exLink(entry.exId)),
     h('p', { class: `target-text ${target.kind}` }, target.text),
-    h('p', { class: 'cue' }, ex.cue),
-    h('p', { class: 'muted small' }, lastTime(ctx.state, entry.exId)),
+    h('p', { class: 'reason muted small' }, target.reason),
+    h('button', {
+      type: 'button', class: `cue${open ? ' open' : ''}`, 'aria-expanded': String(open),
+      onclick: (e) => {
+        cueOpen = cueOpen === entry.exId ? null : entry.exId;
+        e.currentTarget.classList.toggle('open', cueOpen !== null);
+        e.currentTarget.setAttribute('aria-expanded', String(cueOpen !== null));
+      },
+    }, ex.cue),
+    h('p', { class: 'muted small meta' }, `${entry.sets} × ${repMin}–${repMax}${ex.timed ? ' s' : ''} · pause ${entry.restSec} s · ${before ? `sidst ${dateText(before.date, { day: 'numeric', month: 'short' })}` : 'første gang'}`),
+    note ? h('p', { class: 'ex-note small' }, `Note: ${note}`) : null,
     entry.skipped ? h('p', { class: 'note' }, 'Øvelsen er sprunget over.') : null,
+    target.promote ? h('button', { type: 'button', class: 'btn promote', onclick: () => useExercise(ctx, session, index, target.harderId) },
+      `Gå videre til ${exerciseById(target.harderId).name}`) : null,
     setRows(ctx, session, index),
-    h('div', { class: 'row wrap' },
-      h('button', { type: 'button', class: 'btn', onclick: () => swap(ctx, session, index) }, 'Byt øvelse'),
-      h('button', {
-        type: 'button', class: 'btn',
-        onclick: async () => {
-          const last = session.sets.filter((s) => s.i === index).at(-1);
-          const at = session.sets.lastIndexOf(last);
-          session.sets.splice(at + 1, 0, { ...last, exId: entry.exId, done: false });
-          await ctx.save();
-          ctx.render();
-        },
-      }, 'Tilføj sæt'),
-      h('button', {
-        type: 'button', class: 'btn',
-        onclick: async () => { entry.skipped = true; move(1); },
-      }, 'Spring øvelse over'),
+    plateLine(ctx, session, index),
+    h('div', { class: 'row tools' },
+      usesWeight(ex) && !ex.timed ? h('button', { type: 'button', class: 'btn small', 'aria-label': 'Tilføj opvarmning', onclick: () => addWarmup(ctx, session, index) }, '+ Opvarmning') : null,
+      h('button', { type: 'button', class: 'btn small', 'aria-label': 'Tilføj sæt', onclick: () => addSet(ctx, session, index) }, '+ Sæt'),
+      h('button', { type: 'button', class: 'btn small', onclick: () => swap(ctx, session, index) }, 'Byt øvelse'),
+      h('button', { type: 'button', class: 'btn small', onclick: () => more(ctx, session, index) }, 'Mere'),
     ),
   );
 }
@@ -229,85 +385,27 @@ function runPage(ctx, session) {
     h('p', { class: 'muted' }, `Forslag: ${plan.minutes} minutter i snakketempo${plan.optional ? '. Valgfrit.' : '.'}`),
     input('km', 'Distance i km'),
     input('minutes', 'Tid i minutter'),
+    h('button', { type: 'button', class: 'btn', onclick: () => more(ctx, session, session.plan.length) }, 'Mere'),
   );
 }
 
-function summarise(state, session, before) {
-  const done = session.sets.filter((s) => s.done);
-  const volume = done.reduce((sum, s) => sum + (usesWeight(exerciseById(s.exId)) ? (s.kg || 0) * s.reps : 0), 0);
-  const previous = finished(state).filter((s) => s.id !== session.id);
-  const bests = [];
-  const ups = [];
-  for (const exId of new Set(done.map((s) => s.exId))) {
-    const ex = exerciseById(exId);
-    const score = (sets) => {
-      const own = sets.filter((s) => s.exId === exId && s.done);
-      return usesWeight(ex) ? bestE1rm(own) : Math.max(0, ...own.map((s) => s.reps));
-    };
-    const old = Math.max(0, ...previous.map((s) => score(s.sets)));
-    if (old > 0 && score(done) > old + 0.01) bests.push(ex.name);
-    const entry = session.plan.find((p) => p.exId === exId);
-    if (entry && state.exState[exId] !== before[exId]) {
-      const next = nextTarget(exId, state.exState, entry);
-      if (['up', 'harder', 'deload'].includes(next.kind)) ups.push(`${ex.name}: ${next.text}`);
-    }
-  }
-  return { sets: done.length, volume, bests, ups };
-}
-
-async function finish(ctx, session) {
-  const { state } = ctx;
-  const done = session.sets.filter((s) => s.done);
-  const ran = session.run && (session.run.km > 0 || session.run.minutes > 0);
-  if (!done.length && !ran) {
-    if (await confirmDialog('Intet logget', 'Vil du kassere træningen? Rækkefølgen ændres ikke.', 'Kassér', 'danger')) await discard(ctx, session);
-    return;
-  }
-  const open = session.sets.filter((s) => !s.done && !session.plan[s.i].skipped).length;
-  if (open && !(await confirmDialog('Afslut træning?', `${open} sæt er ikke krydset af.`, 'Afslut'))) return;
-
-  const before = state.exState;
-  session.plan.forEach((entry, i) => {
-    const own = done.filter((s) => s.i === i);
-    for (const exId of new Set(own.map((s) => s.exId))) {
-      state.exState = applyResult(state.exState, exId, own.filter((s) => s.exId === exId), entry);
-    }
-  });
-  session.sets = done;
-  session.run = ran ? session.run : null;
-  session.restUntil = null;
-  session.finishedAt = new Date().toISOString();
-  const index = state.program.days.findIndex((d) => d.id === session.dayId);
-  if (index >= 0) state.program.nextIndex = (index + 1) % state.program.days.length;
-  const summary = summarise(state, session, before);
-  await ctx.save();
-  stopTimer();
-  ctx.summary = { ...summary, name: session.dayName, run: session.run };
-  ctx.render();
-}
-
-async function discard(ctx, session) {
-  ctx.state.sessions = ctx.state.sessions.filter((s) => s.id !== session.id);
-  await ctx.save();
-  stopTimer();
-  ctx.go('today');
-}
-
-function summaryPage(ctx) {
-  const s = ctx.summary;
-  const stat = (value, label) => h('div', { class: 'stat' }, h('strong', {}, value), h('span', {}, label));
-  return h('div', {},
-    h('p', { class: 'eyebrow' }, s.name),
-    h('h1', {}, 'Godt arbejde'),
-    h('div', { class: 'stats' },
-      stat(String(s.sets), 'sæt'),
-      stat(Math.round(s.volume).toLocaleString('da-DK'), 'kg løftet'),
-      s.run ? stat(s.run.km ? num(s.run.km, 2) : num(s.run.minutes), s.run.km ? 'km løb' : 'min løb') : null,
+function dock(ctx, session, index, pages) {
+  const last = index === pages - 1;
+  const entry = session.plan[index];
+  // Leftover warm-ups do not keep the button once the work is done.
+  const sets = entry && !entry.skipped ? own(session, index) : [];
+  const next = sets.some((s) => isWork(s) && !s.done) ? sets.find((s) => !s.done) : null;
+  const effort = asking && asking.id === session.id && asking.index === index;
+  return h('div', { class: 'dock' },
+    effort ? h('div', { class: 'effort', role: 'group', 'aria-label': 'Hvordan føltes øvelsen?' },
+      Object.entries(EFFORT).map(([value, label]) => h('button', { type: 'button', class: 'btn', onclick: () => answerEffort(ctx, session, index, value) }, label))) : null,
+    h('div', { class: 'dock-row' },
+      h('button', { type: 'button', class: 'btn', 'aria-label': 'Forrige', disabled: index === 0, onclick: () => goTo(ctx, session, index - 1) }, '‹'),
+      next ? h('button', { type: 'button', class: 'btn primary grow', onclick: () => tickSet(ctx, session, index, next) }, 'Som planlagt') : null,
+      last
+        ? h('button', { type: 'button', class: `btn${next ? '' : ' primary grow'}`, onclick: () => finish(ctx, session) }, 'Afslut træning')
+        : h('button', { type: 'button', class: `btn${next ? '' : ' primary grow'}`, 'aria-label': 'Næste øvelse', onclick: () => goTo(ctx, session, index + 1) }, next ? '›' : 'Næste øvelse'),
     ),
-    s.bests.length ? h('section', { class: 'card' }, h('h3', {}, 'Ny bedste'), h('ul', {}, s.bests.map((b) => h('li', {}, b)))) : null,
-    h('section', { class: 'card' }, h('h3', {}, 'Næste gang'),
-      s.ups.length ? h('ul', {}, s.ups.map((u) => h('li', {}, u))) : h('p', {}, 'Samme vægte. Gå efter en gentagelse mere, hvor du kan.')),
-    h('button', { type: 'button', class: 'btn primary big', onclick: () => { ctx.summary = null; ctx.go('today'); } }, 'Færdig'),
   );
 }
 
@@ -315,41 +413,26 @@ export function session(ctx) {
   if (ctx.summary) return summaryPage(ctx);
   const current = activeSession(ctx.state);
   if (!current) {
+    stopAsking();
     return h('section', { class: 'card' }, h('p', {}, 'Der er ingen træning i gang.'), h('a', { class: 'btn primary', href: '#today' }, 'Gå til I dag'));
   }
+  keepAwake();
+  // After a reload the question comes back, without a countdown.
+  if (Number.isInteger(current.asking) && asking?.session !== current) {
+    asking = { id: current.id, session: current, index: current.asking, timer: null };
+  }
   const pages = current.plan.length + (current.run ? 1 : 0);
-  const index = Math.min(current.cursor, pages - 1);
-  const move = async (dir) => {
-    current.cursor = Math.min(pages - 1, Math.max(0, index + dir));
-    await ctx.save();
-    await ctx.render();
-    window.scrollTo(0, 0);
-  };
-  const last = index === pages - 1;
+  const index = Math.max(0, Math.min(current.cursor, pages - 1));
   return h('div', { class: 'session' },
-    h('div', { class: 'row between' },
-      h('p', { class: 'eyebrow' }, `${current.dayName} · ${PLACES[current.place]}`),
-      h('span', { class: 'numbers muted' }, `${index + 1} af ${pages}`),
+    h('div', { class: 'row between session-head' },
+      h('p', { class: 'eyebrow' }, `${current.dayName} · ${PLACES[current.place]}${current.readiness === 'low' ? ' · træt i dag' : ''}`),
+      h('span', { class: 'numbers muted counter' }, `${index + 1} af ${pages}`),
     ),
     h('div', { class: 'segments-progress', 'aria-hidden': 'true' }, Array.from({ length: pages }, (_, i) => {
-      const own = current.sets.filter((s) => s.i === i);
-      return h('i', { class: `${own.length && own.every((s) => s.done) ? 'done' : ''}${i === index ? ' here' : ''}` });
+      const sets = own(current, i).filter(isWork);
+      return h('i', { class: `${sets.length && sets.every((s) => s.done) ? 'done' : ''}${i === index ? ' here' : ''}` });
     })),
-    index < current.plan.length ? exercisePage(ctx, current, index, move) : runPage(ctx, current),
-    h('div', { class: 'row nav' },
-      h('button', { type: 'button', class: 'btn', disabled: index === 0, onclick: () => move(-1) }, 'Forrige'),
-      last
-        ? h('button', { type: 'button', class: 'btn primary grow', onclick: () => finish(ctx, current) }, 'Afslut træning')
-        : h('button', { type: 'button', class: 'btn primary grow', onclick: () => move(1) }, 'Næste øvelse'),
-    ),
-    h('div', { class: 'row between' },
-      last ? h('span') : h('button', { type: 'button', class: 'btn quiet', onclick: () => finish(ctx, current) }, 'Afslut træning'),
-      h('button', {
-        type: 'button', class: 'btn quiet danger-text',
-        onclick: async () => {
-          if (await confirmDialog('Kassér træning?', 'Det loggede i dette pas slettes.', 'Kassér', 'danger')) await discard(ctx, current);
-        },
-      }, 'Kassér'),
-    ),
+    index < current.plan.length ? exercisePage(ctx, current, index) : runPage(ctx, current),
+    dock(ctx, current, index, pages),
   );
 }
